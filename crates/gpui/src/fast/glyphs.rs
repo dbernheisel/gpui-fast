@@ -176,7 +176,7 @@ impl Window {
             glyph_id,
             font_size,
             subpixel_variant,
-            scale_factor,
+            scale_factor: crate::fast::paint_scale::glyph_raster_scale(self, scale_factor),
             is_emoji: false,
             subpixel_rendering,
             dilation,
@@ -218,11 +218,15 @@ impl Window {
                     tile
                 }
             };
-            let transformation = crate::fast::glyph_transform::current(self);
             let bounds = Bounds {
                 origin: sprite_origin,
                 size: tile.bounds.size.map(Into::into),
             };
+            // The paint scale's stretch of the tile to its exact size first,
+            // then the glyph transformation, both in the scope's pixels.
+            let transformation = crate::fast::glyph_transform::current(self).compose(
+                crate::fast::paint_scale::glyph_matrix(scale_factor, &params, integer_origin),
+            );
 
             if subpixel_rendering {
                 self.next_frame.scene.insert_primitive(SubpixelSprite {

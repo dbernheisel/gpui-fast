@@ -111,6 +111,16 @@ only hold the hooks that call into it.
    the line. Unlike zed#59413, emoji are painted untransformed: that needs a
    transformation on every polychrome sprite (images too) and changes to the
    polychrome shaders, which differ from upstream's here.
+   A sixth exception is `Window::fast_with_paint_scale`, with
+   `Window::fast_paint_scale` and the `PaintScale` it returns (in
+   `fast::paint_scale`, [`paint-scale.md`](paint-scale.md)): a canvas that
+   zooms its world draws a subtree laid out at 1× scaled about a point, with
+   sharp text and hit-testing where it draws. Upstream has no transform for a
+   subtree; an application can only lay its world out again at each zoom,
+   which reflows text and moves every node's layout. The addition is the one
+   method that opens a scope, an accessor for the scope being drawn, and the
+   scope's `map`, `unmap`, `map_bounds`, `unmap_bounds` and `scale`; outside a
+   scope, GPUI draws as it did.
 6. **New files only inside `fast/`, or in our own crates** such as
    `crates/gpui_perf` (benchmarks, examples and the frame-measuring app) and
    `compat/` (the `gpui-pre-*` stand-ins GPUI Kit applications patch in).
@@ -354,6 +364,27 @@ No application-specific timeline policy belongs here.
   losing the keyboard, or the compositor dismissing a popup, is the press
   the popups could not see. `WaylandWindow::popup_host`, one line in
   `set_focused` and `request_redraw` made `pub(crate)` connect it.
+- The paint scale (`fast::paint_scale`, [`paint-scale.md`](paint-scale.md)),
+  ours: `Window` gains `fast_with_paint_scale(origin, scale, f)` and
+  `fast_paint_scale()`, and `gpui` exports `PaintScale`. Inside a scope,
+  upstream's own methods answer in the scope's coordinates:
+  `Window::scale_factor` is the display's times the scale, while layout keeps
+  the display's; `Window::mouse_position`, the hitboxes `insert_hitbox` returns
+  and the events a mouse listener registered there gets are local; the window
+  keeps hitboxes where they draw. Deferred draws and views built again on
+  their own draw in the scope they came from, retained views are reused only
+  at the same scope, and scroll containers in a scope paint without scroll
+  layers. Glyphs, emoji and SVGs in a scope rasterize at the quarter octave at
+  or above its scale.
+
+- `scheduler`'s `Clock::utc_now` and `TestClock::set_utc_now` use
+  `SystemTime` (exported next to `Instant`, both from `web_time`) instead of
+  `chrono::DateTime<Utc>`, which leaves `chrono` (RUSTSEC-2026-0543,
+  unmaintained) out of every GPUI application's dependencies. It lives in
+  `scheduler`'s `fast::clock` and `gpui`'s `fast::clock`. Upstream makes the
+  same change in [zed#67089](https://github.com/zed-industries/zed/pull/67089);
+  the sync that brings it keeps upstream's lines in `clock.rs` and
+  `platform_scheduler.rs` and deletes both `fast/clock.rs` files.
 
 When the check fails, move the change into a `fast/` module and leave a hook
 behind that names it; use `git diff <import_commit> -- <file>` to see what
