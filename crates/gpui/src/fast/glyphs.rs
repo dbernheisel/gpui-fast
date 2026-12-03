@@ -181,7 +181,7 @@ impl Window {
             glyph_id,
             font_size,
             subpixel_variant,
-            scale_factor,
+            scale_factor: crate::fast::paint_scale::glyph_raster_scale(self, scale_factor),
             is_emoji: false,
             subpixel_rendering,
             dilation,
@@ -225,11 +225,19 @@ impl Window {
                     tile
                 }
             };
-            let transformation = crate::fast::glyph_transform::current(self);
             let bounds = Bounds {
                 origin: sprite_origin,
                 size: tile.bounds.size.map(Into::into),
             };
+            // The paint scale's stretch of the tile to its exact size first,
+            // then the glyph transformation, both in the scope's pixels.
+            let transformation = crate::fast::glyph_transform::current(self).compose(
+                crate::fast::paint_scale::glyph_matrix(
+                    scale_factor,
+                    params.scale_factor,
+                    integer_origin,
+                ),
+            );
 
             let sprite = if subpixel_rendering {
                 Primitive::SubpixelSprite(SubpixelSprite {
@@ -252,7 +260,11 @@ impl Window {
                     transformation,
                 })
             };
-            if crate::fast::glyph_transform::is_transformed(self) {
+            // `insert_layer_text` takes only sprites drawn as they are: not a
+            // paint scale's, which have its matrix and take its offset.
+            if crate::fast::glyph_transform::is_transformed(self)
+                || crate::fast::paint_scale::current(self).is_some()
+            {
                 self.next_frame.scene.insert_primitive(sprite);
             } else {
                 self.next_frame

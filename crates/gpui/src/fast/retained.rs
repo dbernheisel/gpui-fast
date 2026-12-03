@@ -175,6 +175,9 @@ pub(crate) struct RetainedContext {
     /// The rem size it was drawn with (upstream keys a cached view on it too).
     pub(crate) rem_size: Pixels,
     pub(crate) opacity: f32,
+    /// The scale it was drawn at (`fast::paint_scale`): what it painted
+    /// holds the scale's device pixels and offset.
+    pub(crate) paint_scale: Option<crate::fast::paint_scale::PaintScale>,
 }
 
 /// What it takes to lay a view out as it was laid out last frame without
@@ -695,6 +698,7 @@ impl Window {
             && context.rem_size == self.rem_size()
             && context.composition_surface == crate::fast::composition::input_surface(self)
             && context.popup_band == crate::fast::beyond_window::bands::prepaint_band(self)
+            && context.paint_scale == crate::fast::paint_scale::current(self)
     }
 
     /// Lays out the view last frame's record `previous` stands for as it was
@@ -1008,6 +1012,7 @@ impl Window {
                     text_style: TextStyle::default(),
                     rem_size: Pixels::default(),
                     opacity: 1.,
+                    paint_scale: None,
                 }),
                 dependencies: RenderDependencies::default(),
                 own_dependencies: RenderDependencies::default(),
@@ -1085,6 +1090,7 @@ impl Window {
             text_style: self.text_style(),
             rem_size: self.rem_size(),
             opacity: self.element_opacity,
+            paint_scale: crate::fast::paint_scale::current(self),
         };
         let end = self.prepaint_index();
         let retained = &mut self.next_frame.retained;
