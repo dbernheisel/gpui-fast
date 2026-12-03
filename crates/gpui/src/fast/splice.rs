@@ -23,7 +23,8 @@
 use crate::fast::dependencies::RenderDependencies;
 use crate::fast::retained::{EnclosingRetained, OpenPaint};
 use crate::fast::retained::{
-    PaintStatus, RetainedLayout, RetainedSubtree, ViewLayoutState, ViewPrepaint, ViewPrepaintState,
+    PaintStatus, RetainedContext, RetainedLayout, RetainedSubtree, ViewLayoutState, ViewPrepaint,
+    ViewPrepaintState,
 };
 use crate::fast::text_style::TextStyleStack;
 use crate::key_dispatch::{DispatchNodeId, DispatchTree};
@@ -259,6 +260,7 @@ struct Inherited {
     element_opacity: f32,
     composition_surface: crate::fast::composition::GapSurface,
     popup_band: crate::fast::beyond_window::bands::GapBand,
+    paint_scale: Option<crate::fast::paint_scale::PaintScale>,
 }
 
 impl Window {
@@ -268,13 +270,19 @@ impl Window {
         &mut self,
         id: &GlobalElementId,
         rebuild: &Rebuild,
-        content_mask: ContentMask<Pixels>,
-        opacity: f32,
-        composition_surface: Option<crate::fast::composition::CompositionSurfaceId>,
-        popup_band: u32,
+        context: &RetainedContext,
     ) -> Inherited {
+        let RetainedContext {
+            content_mask,
+            opacity,
+            composition_surface,
+            popup_band,
+            paint_scale,
+            ..
+        } = *context;
         let parent_ids = &id.ids[..id.ids.len() - 1];
         Inherited {
+            paint_scale: crate::fast::paint_scale::enter_gap(self, paint_scale),
             composition_surface: crate::fast::composition::enter_gap(self, composition_surface),
             popup_band: crate::fast::beyond_window::bands::enter_gap(self, popup_band),
             element_id_stack: mem::replace(&mut self.element_id_stack, {
@@ -310,6 +318,7 @@ impl Window {
         self.element_opacity = inherited.element_opacity;
         crate::fast::composition::leave_gap(self, inherited.composition_surface);
         crate::fast::beyond_window::bands::leave_gap(self, inherited.popup_band);
+        crate::fast::paint_scale::leave_gap(self, inherited.paint_scale);
     }
 
     /// Lays out the view `id`, dirty only because views nested in it are, as
@@ -655,14 +664,7 @@ impl Window {
         let recording = self.record_claimed_layout_keys();
         let element_states_start = self.next_frame.accessed_element_states.len();
         let dependency_recording = cx.begin_recording_dependencies();
-        let inherited = self.enter_gap(
-            &global_id,
-            &rebuild,
-            context.content_mask,
-            context.opacity,
-            context.composition_surface,
-            context.popup_band,
-        );
+        let inherited = self.enter_gap(&global_id, &rebuild, &context);
         // Named for the view's type, as where it was first drawn (see [`rebuildable`]),
         // so the profiler's view timings do not call every view built again on its own
         // `AnyView`.
@@ -851,14 +853,7 @@ impl Window {
             let copied_node = parent
                 .and_then(|parent| dispatch.copied(parent))
                 .filter(|&node| self.next_frame.dispatch_tree.active_node_id() == Some(node));
-            let inherited = self.enter_gap(
-                &gap_id,
-                &rebuild,
-                context.content_mask,
-                context.opacity,
-                context.composition_surface,
-                context.popup_band,
-            );
+            let inherited = self.enter_gap(&gap_id, &rebuild, &context);
             // What its element's prepaint does, inside the view around it.
             let bounds = gap
                 .bounds
@@ -1007,6 +1002,7 @@ impl Window {
                 enclosing_retained: EnclosingRetained::default(),
                 retained_records: deferred_draw.retained_records.clone(),
                 fast_beyond_window: deferred_draw.fast_beyond_window,
+                fast_paint_scale: deferred_draw.fast_paint_scale,
             });
         }
         removed_states
@@ -1088,14 +1084,7 @@ impl Window {
 
             segments.push((cursor.clone(), self.paint_index()));
             self.reuse_paint(cursor.clone()..gap_range.start.clone());
-            let inherited = self.enter_gap(
-                &gap_id,
-                &rebuild,
-                context.content_mask,
-                context.opacity,
-                context.composition_surface,
-                context.popup_band,
-            );
+            let inherited = self.enter_gap(&gap_id, &rebuild, &context);
             // What its element's paint does, inside the view around it.
             let element_id = gap.element_id();
             if let Some((node, prepaint)) = gap.prepainted.as_mut() {

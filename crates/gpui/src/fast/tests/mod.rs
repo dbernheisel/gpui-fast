@@ -22,6 +22,7 @@ mod misc;
 mod number_shaping;
 mod observers;
 mod oracle;
+mod paint_scale;
 mod pointer;
 mod press;
 mod retained;
