@@ -166,7 +166,7 @@ mod tests {
             shape_bounds: scaled(500., 500., 100., 100.),
             shape_corner_radii: Default::default(),
             inset: false.into(),
-            pad: 0,
+            corner_style: Default::default(),
         });
         scene.insert_primitive(quad(scaled(10., 10., 100., 50.), everything));
         scene.insert_primitive(quad(scaled(20.5, 20.5, 10., 10.), everything));
@@ -227,6 +227,8 @@ mod tests {
                 padding: 0,
                 bounds: Default::default(),
             },
+            corner_style: Default::default(),
+            corner_pad: [0; 3],
         });
         scene.finish();
         scene

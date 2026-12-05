@@ -9,7 +9,8 @@
 use std::ops::Range;
 
 use crate::{
-    App, Bounds, Corners, Overflow, Pixels, ScaledPixels, Scene, Size, Style, Window, point, size,
+    App, Bounds, CornerStyle, Corners, Overflow, Pixels, ScaledPixels, Scene, Size, Style, Window,
+    point, size,
 };
 
 /// The curved padding edge, in device pixels. Adjacent borders can have
@@ -18,6 +19,7 @@ use crate::{
 pub(crate) struct Shape {
     pub(crate) bounds: Bounds<ScaledPixels>,
     pub(crate) radii: Corners<Size<ScaledPixels>>,
+    pub(crate) corner_style: CornerStyle,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -57,6 +59,7 @@ impl ClipOperation {
                 ] {
                     hasher.write_u32(value.0.to_bits());
                 }
+                hasher.write_u8(shape.corner_style as u8);
             }
             Self::End => hasher.write_u8(4),
         }
@@ -99,6 +102,7 @@ impl Shape {
                 bottom_right: inner(radii.bottom_right, widths.right, widths.bottom),
                 bottom_left: inner(radii.bottom_left, widths.left, widths.bottom),
             },
+            corner_style: style.corner_style,
         })
     }
 
@@ -116,15 +120,26 @@ impl Shape {
             (b.bottom_right(), self.radii.bottom_right, -1., -1.),
             (b.bottom_left(), self.radii.bottom_left, 1., -1.),
         ];
+        let max_extent = b.size.width.0.min(b.size.height.0) / 2.;
         corners.into_iter().all(|(corner, radius, dx, dy)| {
-            let rx = radius.width.0;
-            let ry = radius.height.0;
+            let (rx, ry, exponent) = match self.corner_style {
+                CornerStyle::Circular => (radius.width.0, radius.height.0, 2.),
+                CornerStyle::Continuous => {
+                    let (rx, x_exponent) =
+                        CornerStyle::continuous_corner(radius.width.0, max_extent);
+                    let (ry, y_exponent) =
+                        CornerStyle::continuous_corner(radius.height.0, max_extent);
+                    (rx, ry, (x_exponent + y_exponent) / 2.)
+                }
+            };
             if rx == 0. || ry == 0. {
                 return true;
             }
             let x = (position.x.0 - corner.x.0) * dx;
             let y = (position.y.0 - corner.y.0) * dy;
-            x >= rx || y >= ry || ((x - rx) / rx).powi(2) + ((y - ry) / ry).powi(2) <= 1.
+            x >= rx
+                || y >= ry
+                || ((rx - x) / rx).powf(exponent) + ((ry - y) / ry).powf(exponent) <= 1.
         })
     }
 }

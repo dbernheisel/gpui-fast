@@ -489,8 +489,22 @@ fn fast_clip_texel(index: u32) -> vec4<f32> {
     let width = textureDimensions(fast_clip_texture).x;
     return bitcast<vec4<f32>>(textureLoad(fast_clip_texture, vec2<i32>(i32(index % width), i32(index / width)), 0));
 }
-fn fast_clip_corner(inward: vec2<f32>, radius: vec2<f32>, distance: f32) -> f32 {
-    if (radius.x > 0.0 && radius.y > 0.0 && inward.x < radius.x && inward.y < radius.y) {
+// A continuous clip's vertical radii arrive negated (rounded_clip_scene.rs).
+fn fast_clip_corner(inward: vec2<f32>, radii: vec2<f32>, max_extent: f32, distance: f32) -> f32 {
+    let continuous = radii.y < 0.0;
+    var radius = vec2<f32>(radii.x, abs(radii.y));
+    if (radius.x <= 0.0 || radius.y <= 0.0) { return distance; }
+    var exponent = 2.0;
+    if (continuous) {
+        let horizontal = continuous_corner(radius.x, max_extent);
+        let vertical = continuous_corner(radius.y, max_extent);
+        radius = vec2<f32>(horizontal.x, vertical.x);
+        exponent = 0.5 * (horizontal.y + vertical.y);
+    }
+    if (inward.x < radius.x && inward.y < radius.y) {
+        if (continuous) {
+            return max(distance, superellipse_sdf(radius - inward, radius, exponent));
+        }
         let q = (inward - radius) / radius;
         let length_q = length(q);
         let gradient = length(q / radius) / max(length_q, 0.000001);
@@ -505,11 +519,12 @@ fn fast_clip_shape(position: vec2<f32>, index: u32) -> f32 {
     let extent = bounds.zw - bounds.xy;
     if (extent.x <= 0.0 || extent.y <= 0.0) { return 0.0; }
     let local = position - bounds.xy;
+    let max_extent = 0.5 * min(extent.x, extent.y);
     var distance = max(max(-local.x, -local.y), max(local.x - extent.x, local.y - extent.y));
-    distance = fast_clip_corner(vec2<f32>(local.x, local.y), vec2<f32>(horizontal.x, vertical.x), distance);
-    distance = fast_clip_corner(vec2<f32>(extent.x - local.x, local.y), vec2<f32>(horizontal.y, vertical.y), distance);
-    distance = fast_clip_corner(vec2<f32>(extent.x - local.x, extent.y - local.y), vec2<f32>(horizontal.z, vertical.z), distance);
-    distance = fast_clip_corner(vec2<f32>(local.x, extent.y - local.y), vec2<f32>(horizontal.w, vertical.w), distance);
+    distance = fast_clip_corner(vec2<f32>(local.x, local.y), vec2<f32>(horizontal.x, vertical.x), max_extent, distance);
+    distance = fast_clip_corner(vec2<f32>(extent.x - local.x, local.y), vec2<f32>(horizontal.y, vertical.y), max_extent, distance);
+    distance = fast_clip_corner(vec2<f32>(extent.x - local.x, extent.y - local.y), vec2<f32>(horizontal.z, vertical.z), max_extent, distance);
+    distance = fast_clip_corner(vec2<f32>(local.x, extent.y - local.y), vec2<f32>(horizontal.w, vertical.w), max_extent, distance);
     return clamp(0.5 - distance, 0.0, 1.0);
 }
 fn fast_clip_coverage(position: vec2<f32>) -> f32 {
