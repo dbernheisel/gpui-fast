@@ -123,6 +123,99 @@ fn rounded_overflow_mask_cost(cx: &mut gpui::TestAppContext) {
     }
 }
 
+/// Manual timing of continuous corners against circular ones: the same scene, a sidebar's worth
+/// of rows many times over (4,096 rounded, half of them bordered, overlapping on a 2048-pixel
+/// target) under 256 blurred card shadows, drawn in each style and waited on, alternating the
+/// styles so the GPU's clocks affect both alike.
+#[test]
+#[ignore = "manual GPU performance measurement"]
+fn continuous_corner_cost() {
+    use gpui::CornerStyle;
+    let Some(mut harness) = Harness::new() else {
+        return;
+    };
+    let side = 2048;
+    let scene = |style: CornerStyle| {
+        let mut scene = Scene::default();
+        for index in 0..256 {
+            let (x, y) = ((index % 16) as f32 * 128., (index / 16) as f32 * 128.);
+            scene.insert_primitive(Shadow {
+                order: 0,
+                blur_radius: ScaledPixels(24.),
+                bounds: sp(x, y, 112., 112.),
+                corner_radii: Corners::all(ScaledPixels(24.)),
+                content_mask: no_mask(),
+                color: Hsla::from(rgba(0x00000040)),
+                shape_bounds: sp(x, y, 112., 112.),
+                shape_corner_radii: Corners::all(ScaledPixels(24.)),
+                inset: false.into(),
+                corner_style: style,
+            });
+        }
+        for index in 0..4096 {
+            let (x, y) = ((index % 8) as f32 * 240., (index / 8) as f32 * 4.);
+            scene.insert_primitive(Quad {
+                corner_radii: Corners::all(ScaledPixels(14.)),
+                border_widths: if index % 2 == 0 {
+                    Edges::all(ScaledPixels(2.))
+                } else {
+                    Edges::default()
+                },
+                border_color: Hsla::from(rgba(0x000000ff)),
+                corner_style: style,
+                ..quad(sp(x, y, 300., 56.), Hsla::from(rgba(0x8080c0ff)))
+            });
+        }
+        scene.finish();
+        scene
+    };
+    let scenes = [
+        ("circular", scene(CornerStyle::Circular)),
+        ("continuous", scene(CornerStyle::Continuous)),
+    ];
+    let descriptor = objc2_metal::MTLTextureDescriptor::new();
+    // SAFETY: The side is positive and this descriptor creates a 2D texture.
+    unsafe {
+        descriptor.setWidth(side as usize);
+        descriptor.setHeight(side as usize);
+    }
+    descriptor.setPixelFormat(objc2_metal::MTLPixelFormat::BGRA8Unorm);
+    descriptor.setStorageMode(objc2_metal::MTLStorageMode::Private);
+    descriptor.setUsage(objc2_metal::MTLTextureUsage::RenderTarget);
+    let target = harness
+        .renderer
+        .device
+        .newTextureWithDescriptor(&descriptor)
+        .expect("timing target texture");
+    let extent = device_size(side, side);
+    let mut samples = [Vec::new(), Vec::new()];
+    for round in 0..60 {
+        for (which, (_, scene)) in scenes.iter().enumerate() {
+            objc2::rc::autoreleasepool(|_| {
+                let start = std::time::Instant::now();
+                let commands = harness
+                    .renderer
+                    .render_frame(scene, &target, extent)
+                    .unwrap();
+                commands.commit();
+                commands.waitUntilCompleted();
+                if round >= 5 {
+                    samples[which].push(start.elapsed());
+                }
+            });
+        }
+    }
+    for ((name, _), samples) in scenes.iter().zip(samples.iter_mut()) {
+        samples.sort();
+        eprintln!(
+            "{name}: p50 {:?}, p90 {:?} over {} frames",
+            samples[samples.len() / 2],
+            samples[samples.len() * 9 / 10],
+            samples.len()
+        );
+    }
+}
+
 #[test]
 fn harness_renders_a_quad_at_the_right_pixels() {
     let Some(mut harness) = Harness::new() else {
