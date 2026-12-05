@@ -1112,6 +1112,14 @@ fn erf7(input: f32) -> f32 {
     return y / sqrt(1.0 + y * y);
 }
 
+// A continuous corner's extent and exponent for a blur of s, fading to a
+// circle's (radius, 2) as the blur grows.
+fn blurred_continuous_corner(radius: f32, r_max: f32, s: f32) -> vec2<f32> {
+    let continuous = continuous_corner(radius, r_max);
+    let sharpness = continuous.x * continuous.x / max(continuous.x * continuous.x + 16.0 * s * s, 1e-6);
+    return vec2<f32>(mix(radius, continuous.x, sharpness), mix(2.0, continuous.y, sharpness));
+}
+
 // Raph Levien's blurred rounded rectangle approximation, whose blur s is sigma * sqrt(2):
 // https://raphlinus.github.io/graphics/2020/04/21/blurred-rounded-rects.html
 fn prepare_blurred_rounded_rect(size: vec2<f32>, corner_radii: Corners, corner_style: u32, sigma: f32) -> PreparedBlurredRoundedRect {
@@ -1123,13 +1131,15 @@ fn prepare_blurred_rounded_rect(size: vec2<f32>, corner_radii: Corners, corner_s
                           corner_radii.bottom_right, corner_radii.bottom_left);
     // The approximation already draws its corners as superellipses, circles
     // (exponent 2) when unblurred. A continuous corner blurs from its own
-    // extent and exponent instead.
+    // extent and exponent instead, fading to the circle's as the blur grows
+    // (halfway once s is a quarter of the extent): a heavy blur rounds both
+    // shapes alike, and the approximation's own squaring would overshoot.
     var shape_exponent = vec4<f32>(2.0);
     if (corner_style == CORNER_STYLE_CONTINUOUS) {
-        let top_left = continuous_corner(radii.x, r_max);
-        let top_right = continuous_corner(radii.y, r_max);
-        let bottom_right = continuous_corner(radii.z, r_max);
-        let bottom_left = continuous_corner(radii.w, r_max);
+        let top_left = blurred_continuous_corner(radii.x, r_max, s);
+        let top_right = blurred_continuous_corner(radii.y, r_max, s);
+        let bottom_right = blurred_continuous_corner(radii.z, r_max, s);
+        let bottom_left = blurred_continuous_corner(radii.w, r_max, s);
         radii = vec4<f32>(top_left.x, top_right.x, bottom_right.x, bottom_left.x);
         shape_exponent = vec4<f32>(top_left.y, top_right.y, bottom_right.y, bottom_left.y);
     }
