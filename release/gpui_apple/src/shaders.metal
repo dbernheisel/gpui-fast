@@ -535,13 +535,17 @@ PreparedBlurredRoundedRect prepare_blurred_rounded_rect(float2 size, Corners_Sca
                         corner_radii.bottom_right, corner_radii.bottom_left);
   // The approximation already draws its corners as superellipses, circles
   // (exponent 2) when unblurred. A continuous corner blurs from its own
-  // extent and exponent instead.
+  // extent and exponent instead, fading to the circle's as the blur grows
+  // (halfway once s is a quarter of the extent): a heavy blur rounds both
+  // shapes alike, and the approximation's own squaring would overshoot.
   float4 shape_exponent = float4(2.);
   if (corner_style == CornerStyle_Continuous) {
     for (int corner = 0; corner < 4; corner++) {
       float2 continuous = continuous_corner(radii[corner], r_max);
-      radii[corner] = continuous.x;
-      shape_exponent[corner] = continuous.y;
+      float sharpness = continuous.x * continuous.x /
+                        max(continuous.x * continuous.x + 16. * s * s, 1e-6);
+      radii[corner] = mix(radii[corner], continuous.x, sharpness);
+      shape_exponent[corner] = mix(2., continuous.y, sharpness);
     }
   }
   float4 r0 = min(sqrt(radii * radii + 1.15 * 1.15 * s * s), r_max);

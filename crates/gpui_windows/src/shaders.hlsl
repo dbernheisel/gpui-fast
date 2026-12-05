@@ -981,6 +981,14 @@ float erf7(float x) {
     return x / sqrt(1. + x * x);
 }
 
+// A continuous corner's extent and exponent for a blur of s, fading to a
+// circle's (radius, 2) as the blur grows.
+float2 blurred_continuous_corner(float radius, float r_max, float s) {
+    float2 continuous = continuous_corner(radius, r_max);
+    float sharpness = continuous.x * continuous.x / max(continuous.x * continuous.x + 16. * s * s, 1e-6);
+    return float2(lerp(radius, continuous.x, sharpness), lerp(2., continuous.y, sharpness));
+}
+
 // Raph Levien's blurred rounded rectangle approximation, whose blur s is sigma * sqrt(2):
 // https://raphlinus.github.io/graphics/2020/04/21/blurred-rounded-rects.html
 PreparedBlurredRoundedRect prepare_blurred_rounded_rect(float2 size, Corners corner_radii, uint corner_style, float sigma) {
@@ -992,13 +1000,15 @@ PreparedBlurredRoundedRect prepare_blurred_rounded_rect(float2 size, Corners cor
                           corner_radii.bottom_right, corner_radii.bottom_left);
     // The approximation already draws its corners as superellipses, circles
     // (exponent 2) when unblurred. A continuous corner blurs from its own
-    // extent and exponent instead.
+    // extent and exponent instead, fading to the circle's as the blur grows
+    // (halfway once s is a quarter of the extent): a heavy blur rounds both
+    // shapes alike, and the approximation's own squaring would overshoot.
     float4 shape_exponent = float4(2., 2., 2., 2.);
     if (corner_style == CORNER_STYLE_CONTINUOUS) {
-        float2 top_left = continuous_corner(radii.x, r_max);
-        float2 top_right = continuous_corner(radii.y, r_max);
-        float2 bottom_right = continuous_corner(radii.z, r_max);
-        float2 bottom_left = continuous_corner(radii.w, r_max);
+        float2 top_left = blurred_continuous_corner(radii.x, r_max, s);
+        float2 top_right = blurred_continuous_corner(radii.y, r_max, s);
+        float2 bottom_right = blurred_continuous_corner(radii.z, r_max, s);
+        float2 bottom_left = blurred_continuous_corner(radii.w, r_max, s);
         radii = float4(top_left.x, top_right.x, bottom_right.x, bottom_left.x);
         shape_exponent = float4(top_left.y, top_right.y, bottom_right.y, bottom_left.y);
     }
