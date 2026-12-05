@@ -701,6 +701,218 @@ mod continuous_corners {
         );
     }
 
+    /// The corner radius and blur of [`blurred`], in points. A large radius
+    /// and a small blur keep the two corners' shadows apart by more than the
+    /// shader's blur approximation is off by.
+    const BLURRED_RADIUS: f32 = 28.;
+
+    /// A blurred shadow of `TENTHS` tenths of a point.
+    fn blurred<const TENTHS: u32>(style: CornerStyle) -> Div {
+        on_white(
+            gpui::div()
+                .size(px(64.))
+                .rounded(px(BLURRED_RADIUS))
+                .corner_style(style)
+                .shadow(vec![BoxShadow {
+                    color: gpui::black(),
+                    offset: Default::default(),
+                    blur_radius: px(TENTHS as f32 / 10.),
+                    spread_radius: px(0.),
+                    inset: false,
+                }]),
+        )
+    }
+
+    /// The exact blurred shadow's coverage at each pixel center within
+    /// `reach` of the top-left corner: the square's shape, sampled every half
+    /// pixel, convolved with a Gaussian of `sigma`.
+    fn blurred_reference(style: CornerStyle, side: usize, reach: usize, sigma: f32) -> Vec<f32> {
+        let radius = BLURRED_RADIUS * side as f32 / 64.;
+        let step = 0.5;
+        let kernel = (sigma * 4. / step).ceil() as isize;
+        let lo = -(kernel as f32) * step;
+        let cells = ((reach as f32 - 2. * lo) / step).ceil() as usize + 1;
+        let inside = (0..cells * cells)
+            .map(|index| {
+                let x = lo + (index % cells) as f32 * step + step / 2.;
+                let y = lo + (index / cells) as f32 * step + step / 2.;
+                let distance = expected_distance(style, (x, y), radius, side as f32 / 2.);
+                if distance < 0. && x >= 0. && y >= 0. {
+                    1.
+                } else {
+                    0.
+                }
+            })
+            .collect::<Vec<f32>>();
+        let weights = (-kernel..=kernel)
+            .map(|offset| {
+                let at = offset as f32 * step;
+                (-(at * at) / (2. * sigma * sigma)).exp()
+            })
+            .collect::<Vec<f32>>();
+        let total = weights.iter().sum::<f32>().powi(2);
+        let mut coverage = Vec::with_capacity(reach * reach);
+        for py in 0..reach {
+            for px in 0..reach {
+                // The cell whose center is this pixel's center.
+                let cx = ((px as f32 + 0.5 - lo - step / 2.) / step).round() as isize;
+                let cy = ((py as f32 + 0.5 - lo - step / 2.) / step).round() as isize;
+                let mut sum = 0.;
+                for (j, wy) in weights.iter().enumerate() {
+                    let row = (cy + j as isize - kernel) as usize * cells;
+                    for (i, wx) in weights.iter().enumerate() {
+                        sum += wx * wy * inside[row + (cx + i as isize - kernel) as usize];
+                    }
+                }
+                coverage.push(sum / total);
+            }
+        }
+        coverage
+    }
+
+    /// A blurred shadow follows its shape's corner too. The shader blurs with
+    /// Levien's approximation, a few percent off the exact Gaussian for either
+    /// style, so the test compares the two styles' shadows: how the continuous
+    /// shadow differs from the circular one must match how the exact blurs of
+    /// the two shapes differ, in direction (correlation) and size (slope). A
+    /// continuous shadow drawn with a circular corner has no difference and
+    /// fails both.
+    /// How the two styles' blurred shadows compare with the exact blurs of
+    /// their shapes: the largest difference between the exact blurs, how the
+    /// drawn difference correlates with it and its slope, and each style's
+    /// largest error.
+    struct BlurredShadows {
+        gap: f32,
+        correlation: f32,
+        slope: f32,
+        circular_error: f32,
+        continuous_error: f32,
+    }
+
+    fn blurred_shadows(
+        cx: &mut gpui::TestAppContext,
+        blur: f32,
+        circular: fn() -> Div,
+        continuous: fn() -> Div,
+    ) -> BlurredShadows {
+        let (circular, side) = render_div_fixture(cx, circular);
+        let (continuous, _) = render_div_fixture(cx, continuous);
+        let scale = side as f32 / 64.;
+        let reach = (BLURRED_RADIUS * scale * 1.2) as usize;
+        let sigma = blur * scale;
+        let coverage =
+            |pixels: &[u8], x: usize, y: usize| 1. - pixel(pixels, side, x, y)[0] as f32 / 255.;
+        let exact_circular = blurred_reference(CornerStyle::Circular, side, reach, sigma);
+        let exact_continuous = blurred_reference(CornerStyle::Continuous, side, reach, sigma);
+        let (mut cross, mut exact_energy, mut drawn_energy) = (0f32, 0f32, 0f32);
+        let mut result = BlurredShadows {
+            gap: 0.,
+            correlation: 0.,
+            slope: 0.,
+            circular_error: 0.,
+            continuous_error: 0.,
+        };
+        for y in 0..reach {
+            for x in 0..reach {
+                let at = y * reach + x;
+                let (circular, continuous) =
+                    (coverage(&circular, x, y), coverage(&continuous, x, y));
+                let drawn = continuous - circular;
+                let exact = exact_continuous[at] - exact_circular[at];
+                cross += drawn * exact;
+                exact_energy += exact * exact;
+                drawn_energy += drawn * drawn;
+                result.gap = result.gap.max(exact.abs());
+                result.circular_error = result
+                    .circular_error
+                    .max((circular - exact_circular[at]).abs());
+                result.continuous_error = result
+                    .continuous_error
+                    .max((continuous - exact_continuous[at]).abs());
+            }
+        }
+        result.correlation = cross / (exact_energy * drawn_energy).sqrt().max(f32::EPSILON);
+        result.slope = cross / exact_energy;
+        eprintln!(
+            "blur {blur}: gap {}, correlation {}, slope {}, circular off by {}, continuous off by {}",
+            result.gap,
+            result.correlation,
+            result.slope,
+            result.circular_error,
+            result.continuous_error
+        );
+        result
+    }
+
+    /// A blurred shadow follows its shape's corner too. The shader blurs with
+    /// Levien's approximation, a few percent off the exact Gaussian for either
+    /// style, so at a small blur, where the two corners' shadows are far
+    /// enough apart, the test compares the two styles' shadows: how the
+    /// continuous shadow differs from the circular one must match how the
+    /// exact blurs of the two shapes differ, in direction (correlation) and
+    /// size (slope). A continuous shadow drawn with a circular corner has no
+    /// difference and fails. At every blur, the continuous shadow is as near
+    /// its exact blur as the circular one is to its own.
+    #[gpui::test]
+    fn continuous_corners_blurred_shadow(cx: &mut gpui::TestAppContext) {
+        let small = blurred_shadows(
+            cx,
+            0.5,
+            || blurred::<5>(CornerStyle::Circular),
+            || blurred::<5>(CornerStyle::Continuous),
+        );
+        assert!(
+            small.gap > 0.1,
+            "the exact blurs barely differ: {}",
+            small.gap
+        );
+        assert!(
+            small.correlation > 0.9,
+            "the continuous shadow doesn't differ from the circular one as the shapes' blurs do: correlation {}",
+            small.correlation
+        );
+        assert!(
+            (0.75..1.25).contains(&small.slope),
+            "the continuous shadow differs from the circular one by {} times what the shapes' blurs do",
+            small.slope
+        );
+        let sweep = [
+            small,
+            blurred_shadows(
+                cx,
+                2.,
+                || blurred::<20>(CornerStyle::Circular),
+                || blurred::<20>(CornerStyle::Continuous),
+            ),
+            blurred_shadows(
+                cx,
+                8.,
+                || blurred::<80>(CornerStyle::Circular),
+                || blurred::<80>(CornerStyle::Continuous),
+            ),
+            blurred_shadows(
+                cx,
+                4.,
+                || blurred::<40>(CornerStyle::Circular),
+                || blurred::<40>(CornerStyle::Continuous),
+            ),
+            blurred_shadows(
+                cx,
+                16.,
+                || blurred::<160>(CornerStyle::Circular),
+                || blurred::<160>(CornerStyle::Continuous),
+            ),
+        ];
+        for shadows in sweep {
+            assert!(
+                shadows.continuous_error < shadows.circular_error + 0.01,
+                "a continuous shadow is off its exact blur by {}, the circular one by {}",
+                shadows.continuous_error,
+                shadows.circular_error
+            );
+        }
+    }
+
     #[gpui::test]
     fn continuous_corners_overflow_clip(cx: &mut gpui::TestAppContext) {
         check(
