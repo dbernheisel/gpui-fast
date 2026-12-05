@@ -404,6 +404,7 @@ mod tests {
         let shape = Shape {
             bounds: bounds(100., 100., 200., 200.),
             radii: Corners::default(),
+            corner_style: Default::default(),
         };
         let mut source = Scene::default();
         source.push_layer(layer);

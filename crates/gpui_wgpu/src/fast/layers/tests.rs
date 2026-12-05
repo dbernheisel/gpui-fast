@@ -287,6 +287,8 @@ fn composite_and_compare(harness: &mut Harness, translation: (f32, f32), paths: 
                     size: device_size(TILE as i32, TILE as i32),
                 },
             },
+            corner_style: Default::default(),
+            corner_pad: [0; 3],
         });
     }
     composited.pop_layer();
@@ -468,6 +470,8 @@ fn rasterize_and_assemble(harness: &mut Harness, content: Scene, tiles: &[(i32, 
                     size: device_size(TILE as i32, TILE as i32),
                 },
             },
+            corner_style: Default::default(),
+            corner_pad: [0; 3],
         });
     }
     frame.layers.frames.push(layer);
@@ -596,7 +600,7 @@ fn add_content(
         shape_bounds: at(380., 420., 120., 70.),
         shape_corner_radii: Corners::all(ScaledPixels(6.)),
         inset: false.into(),
-        pad: 0,
+        corner_style: Default::default(),
     });
     scene.insert_primitive(Quad {
         bounds: at(600., 600., 300., 200.),
@@ -663,6 +667,8 @@ fn add_content(
         content_mask: mask(clip),
         corner_radii: Corners::all(ScaledPixels(4.)),
         tile: image_tile(harness),
+        corner_style: Default::default(),
+        corner_pad: [0; 3],
     });
 }
 

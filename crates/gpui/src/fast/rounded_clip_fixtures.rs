@@ -245,6 +245,8 @@ pub(super) fn tiled_scene(
                 gpui::size(gpui::DevicePixels(512), gpui::DevicePixels(512)),
             ),
         },
+        corner_style: Default::default(),
+        corner_pad: [0; 3],
     });
     scene.layers.frames.push(frame);
     scene.finish();
@@ -560,4 +562,151 @@ fn rounded_overflow_between_path_batches_restores_path_pixels(cx: &mut gpui::Tes
     assert_eq!(pixel(&pixels, side, 1, 1), [255, 0, 0, 255]);
     assert_eq!(pixel(&pixels, side, side - 2, 1), [0, 255, 0, 255]);
     assert_eq!(pixel(&pixels, side, side / 2, side / 2), [0, 0, 0, 255]);
+}
+
+/// A continuous corner (SwiftUI's `RoundedRectangle` default) leaves each edge
+/// earlier than a circular corner of the same radius and reaches a little
+/// further into the corner on the diagonal. These draw a black 64 by 64 square
+/// with a 16 radius on white, as a fill, a border, a sharp shadow and an
+/// overflow clip, and compare every top-left corner pixel's coverage with the
+/// shape `CornerStyle::continuous_corner` describes.
+mod continuous_corners {
+    use super::{pixel, render_div_fixture};
+    use gpui::{BoxShadow, CornerStyle, Div, ParentElement as _, Styled as _, px};
+
+    const RADIUS: f32 = 16.;
+
+    fn square(style: CornerStyle) -> Div {
+        gpui::div()
+            .size(px(64.))
+            .rounded(px(RADIUS))
+            .corner_style(style)
+    }
+
+    fn on_white(child: Div) -> Div {
+        gpui::div().size(px(64.)).bg(gpui::white()).child(child)
+    }
+
+    fn fill(style: CornerStyle) -> Div {
+        on_white(square(style).bg(gpui::black()))
+    }
+
+    fn border(style: CornerStyle) -> Div {
+        on_white(square(style).border(px(4.)).border_color(gpui::black()))
+    }
+
+    fn shadow(style: CornerStyle) -> Div {
+        on_white(square(style).shadow(vec![BoxShadow {
+            color: gpui::black(),
+            offset: Default::default(),
+            blur_radius: px(0.),
+            spread_radius: px(0.),
+            inset: false,
+        }]))
+    }
+
+    fn clip(style: CornerStyle) -> Div {
+        on_white(
+            square(style)
+                .overflow_hidden()
+                .child(gpui::div().size(px(64.)).bg(gpui::black())),
+        )
+    }
+
+    /// The signed distance, in device pixels, from a pixel center `offset`
+    /// from the square's top-left corner to its edge: negative inside.
+    fn expected_distance(style: CornerStyle, offset: (f32, f32), radius: f32, half: f32) -> f32 {
+        let (extent, exponent) = match style {
+            CornerStyle::Circular => (radius, 2.),
+            CornerStyle::Continuous => CornerStyle::continuous_corner(radius, half),
+        };
+        let (x, y) = (extent - offset.0, extent - offset.1);
+        if x <= 0. || y <= 0. {
+            return (x - extent).max(y - extent);
+        }
+        let (u, v) = (x / extent, y / extent);
+        let norm = (u.powf(exponent) + v.powf(exponent)).powf(1. / exponent);
+        let gradient = |value: f32| (value / norm).powf(exponent - 1.) / extent;
+        (norm - 1.) / gradient(u).hypot(gradient(v))
+    }
+
+    /// How far each corner pixel's coverage is from the expected shape's, and
+    /// the coverage at two pixels that tell the styles apart.
+    fn measure(pixels: &[u8], side: usize, style: CornerStyle) -> (f32, f32, f32) {
+        let scale = side as f32 / 64.;
+        let radius = RADIUS * scale;
+        let coverage = |x: usize, y: usize| 1. - pixel(pixels, side, x, y)[0] as f32 / 255.;
+        let mut worst: f32 = 0.;
+        let reach = (radius * 1.5) as usize;
+        for y in 0..reach {
+            for x in 0..reach {
+                let center = (x as f32 + 0.5, y as f32 + 0.5);
+                // Only the outer edge: a border's inner edge and the square's
+                // other corners are measured elsewhere.
+                let distance = expected_distance(style, center, radius, side as f32 / 2.);
+                if distance < -1.5 {
+                    continue;
+                }
+                let expected = (0.5 - distance).clamp(0., 1.);
+                worst = worst.max((coverage(x, y) - expected).abs());
+            }
+        }
+        let tangent = (radius * 0.8) as usize;
+        let diagonal = (radius * 0.28).round() as usize;
+        (worst, coverage(tangent, 0), coverage(diagonal, diagonal))
+    }
+
+    fn check(cx: &mut gpui::TestAppContext, circular: fn() -> Div, continuous: fn() -> Div) {
+        let (pixels, side) = render_div_fixture(cx, circular);
+        let (worst, circular_tangent, circular_diagonal) =
+            measure(&pixels, side, CornerStyle::Circular);
+        assert!(worst < 0.1, "circular corner differs by {worst}");
+        let (pixels, side) = render_div_fixture(cx, continuous);
+        let (worst, tangent, diagonal) = measure(&pixels, side, CornerStyle::Continuous);
+        assert!(worst < 0.1, "continuous corner differs by {worst}");
+        assert!(
+            tangent < circular_tangent - 0.1,
+            "a continuous corner leaves the edge earlier: {tangent} vs {circular_tangent}"
+        );
+        assert!(
+            diagonal > circular_diagonal + 0.02,
+            "a continuous corner reaches further on the diagonal: {diagonal} vs {circular_diagonal}"
+        );
+    }
+
+    #[gpui::test]
+    fn continuous_corners_fill(cx: &mut gpui::TestAppContext) {
+        check(
+            cx,
+            || fill(CornerStyle::Circular),
+            || fill(CornerStyle::Continuous),
+        );
+    }
+
+    #[gpui::test]
+    fn continuous_corners_border(cx: &mut gpui::TestAppContext) {
+        check(
+            cx,
+            || border(CornerStyle::Circular),
+            || border(CornerStyle::Continuous),
+        );
+    }
+
+    #[gpui::test]
+    fn continuous_corners_sharp_shadow(cx: &mut gpui::TestAppContext) {
+        check(
+            cx,
+            || shadow(CornerStyle::Circular),
+            || shadow(CornerStyle::Continuous),
+        );
+    }
+
+    #[gpui::test]
+    fn continuous_corners_overflow_clip(cx: &mut gpui::TestAppContext) {
+        check(
+            cx,
+            || clip(CornerStyle::Circular),
+            || clip(CornerStyle::Continuous),
+        );
+    }
 }

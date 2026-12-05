@@ -601,6 +601,8 @@ pub(crate) fn insert_tile_quads(
                         ),
                     },
                 },
+                corner_style: Default::default(),
+                corner_pad: [0; 3],
             });
         }
     }
