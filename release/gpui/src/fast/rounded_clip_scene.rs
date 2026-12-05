@@ -5,7 +5,8 @@
 //! group's LayerFrame has tile_size=0 and contains its drawable scene plus
 //! a geometry LayerFrame (key u32::MAX). Horizontal radii are on the group
 //! sprite and vertical radii occupy that frame's background RGBA, in
-//! TL/TR/BR/BL order. This frame is metadata and is never composited.
+//! TL/TR/BR/BL order, negated for a continuous corner style (radii are never
+//! negative). This frame is metadata and is never composited.
 //! Renderers evaluate the independent padding edges in colour fragments;
 //! rounded groups do not allocate intermediate render targets.
 
@@ -13,9 +14,9 @@ use std::mem;
 
 use crate::fast::rounded_clip::{ClipOperation, Shape};
 use crate::{
-    AtlasTextureId, AtlasTextureKind, AtlasTile, ContentMask, LayerContent, LayerFrame, LayerKey,
-    PolychromeSprite, Rgba, ScaledPixels, Scene, TileId, bounds_tree::BoundsTree,
-    scene::PaintOperation,
+    AtlasTextureId, AtlasTextureKind, AtlasTile, ContentMask, CornerStyle, LayerContent,
+    LayerFrame, LayerKey, PolychromeSprite, Rgba, ScaledPixels, Scene, TileId,
+    bounds_tree::BoundsTree, scene::PaintOperation,
 };
 
 const CLIP_TEXTURE_BASE: u32 = 0xF100_0000;
@@ -107,6 +108,8 @@ pub(crate) fn compile(scene: &mut Scene) {
                         padding: 0,
                         bounds: Default::default(),
                     },
+                    corner_style: Default::default(),
+                    corner_pad: [0; 3],
                 });
             }
             PaintOperation::Primitive(crate::Primitive::NativeView(view)) => {
@@ -218,16 +221,20 @@ pub(crate) fn native_batches(scene: &Scene) -> (&[crate::PaintNativeView], Optio
 
 fn geometry(shape: Shape) -> LayerFrame {
     let r = shape.radii;
+    let sign = match shape.corner_style {
+        CornerStyle::Circular => 1.,
+        CornerStyle::Continuous => -1.,
+    };
     LayerFrame {
         key: GEOMETRY_KEY,
         generation: 0,
         // Private analytic geometry: horizontal radii are on the group sprite;
         // this non-composited frame carries the corresponding vertical radii.
         background: Rgba {
-            r: r.top_left.height.0,
-            g: r.top_right.height.0,
-            b: r.bottom_right.height.0,
-            a: r.bottom_left.height.0,
+            r: sign * r.top_left.height.0,
+            g: sign * r.top_right.height.0,
+            b: sign * r.bottom_right.height.0,
+            a: sign * r.bottom_left.height.0,
         },
         tile_size: 0,
         content: Scene::default().into(),

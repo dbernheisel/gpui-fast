@@ -370,6 +370,8 @@ mod tests {
             border_color: Default::default(),
             corner_radii: Corners::default(),
             border_widths: Edges::default(),
+            corner_style: Default::default(),
+            pad: [0; 3],
         }
     }
 

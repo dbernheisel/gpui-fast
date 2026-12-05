@@ -356,14 +356,62 @@ fn pick_corner_radius(center_to_point: vec2<f32>, radii: Corners) -> f32 {
 //
 // See comments on similar code using `quad_sdf_impl` in `fs_quad` for
 // explanation.
-fn quad_sdf(point: vec2<f32>, bounds: Bounds, corner_radii: Corners) -> f32 {
+fn quad_sdf(point: vec2<f32>, bounds: Bounds, corner_radii: Corners, corner_style: u32) -> f32 {
     let half_size = bounds.size / 2.0;
     let center = bounds.origin + half_size;
     let center_to_point = point - center;
     let corner_radius = pick_corner_radius(center_to_point, corner_radii);
     let corner_to_point = abs(center_to_point) - half_size;
+    if (corner_style == CORNER_STYLE_CONTINUOUS && corner_radius > 0.0) {
+        let corner = continuous_corner(corner_radius, min(half_size.x, half_size.y));
+        return superellipse_sdf(corner_to_point + corner.x, vec2<f32>(corner.x), corner.y);
+    }
     let corner_center_to_point = corner_to_point + corner_radius;
     return quad_sdf_impl(corner_center_to_point, corner_radius);
+}
+
+const CORNER_STYLE_CONTINUOUS: u32 = 1u;
+
+// A continuous corner of `radius` as a superellipse quadrant: how far it
+// reaches along each edge (x) and its exponent (y). Matches
+// `CornerStyle::continuous_corner` in gpui's scene.rs, which documents the fit.
+fn continuous_corner(radius: f32, max_extent: f32) -> vec2<f32> {
+    if (radius <= 0.0) {
+        return vec2<f32>(0.0, 2.0);
+    }
+    let extent = max(min(radius * 1.215, max_extent), radius);
+    let exponent = -1.0 / log2(1.0 - 0.29017 * radius / extent);
+    return vec2<f32>(extent, max(exponent, 2.0));
+}
+
+// The corner radii as the extents a corner of `corner_style` covers.
+fn corner_extents(corner_radii: Corners, corner_style: u32, max_extent: f32) -> Corners {
+    if (corner_style != CORNER_STYLE_CONTINUOUS) {
+        return corner_radii;
+    }
+    return Corners(
+        continuous_corner(corner_radii.top_left, max_extent).x,
+        continuous_corner(corner_radii.top_right, max_extent).x,
+        continuous_corner(corner_radii.bottom_right, max_extent).x,
+        continuous_corner(corner_radii.bottom_left, max_extent).x,
+    );
+}
+
+// Signed distance of the point to a superellipse corner, positive outside and
+// negative inside, like `quad_sdf_impl` with a circle of `radii` and
+// `exponent` 2. `corner_center_to_point` is mirrored into the bottom right
+// quadrant. The distance is the superellipse's implicit function divided by
+// its gradient, exact on the curve, which is what antialiasing needs.
+fn superellipse_sdf(corner_center_to_point: vec2<f32>, radii: vec2<f32>, exponent: f32) -> f32 {
+    if (corner_center_to_point.x <= 0.0 || corner_center_to_point.y <= 0.0 ||
+        radii.x <= 0.0 || radii.y <= 0.0) {
+        // Straight edges, or a square corner
+        return max(corner_center_to_point.x - radii.x, corner_center_to_point.y - radii.y);
+    }
+    let unit = corner_center_to_point / radii;
+    let norm = pow(pow(unit.x, exponent) + pow(unit.y, exponent), 1.0 / exponent);
+    let gradient = pow(unit / norm, vec2<f32>(exponent - 1.0)) / radii;
+    return (norm - 1.0) / length(gradient);
 }
 
 fn quad_sdf_impl(corner_center_to_point: vec2<f32>, corner_radius: f32) -> f32 {
@@ -525,6 +573,10 @@ struct Quad {
     border_color: Hsla,
     corner_radii: Corners,
     border_widths: Edges,
+    corner_style: u32,
+    pad0: u32,
+    pad1: u32,
+    pad2: u32,
 }
 
 fn has_rounded_corners(corner_radii: Corners) -> bool {
@@ -616,7 +668,18 @@ fn fs_quad(input: QuadVarying) -> @location(0) vec4<f32> {
     let antialias_threshold = 0.5;
 
     // Radius of the nearest corner
-    let corner_radius = pick_corner_radius(center_to_point, quad.corner_radii);
+    var corner_radius = pick_corner_radius(center_to_point, quad.corner_radii);
+
+    // A continuous corner reaches further along its edges than its radius, so
+    // the rest of this function measures it by that extent, around a center
+    // that far in from each edge, with the curve's exponent.
+    let continuous = quad.corner_style == CORNER_STYLE_CONTINUOUS && corner_radius > 0.0;
+    var corner_exponent = 2.0;
+    if (continuous) {
+        let corner = continuous_corner(corner_radius, min(half_size.x, half_size.y));
+        corner_radius = corner.x;
+        corner_exponent = corner.y;
+    }
 
     // Width of the nearest borders
     let border = vec2<f32>(
@@ -674,7 +737,12 @@ fn fs_quad(input: QuadVarying) -> @location(0) vec4<f32> {
 
     // Signed distance of the point to the outside edge of the quad's border. It
     // is positive outside this edge, and negative inside.
-    let outer_sdf = quad_sdf_impl(corner_center_to_point, corner_radius);
+    var outer_sdf: f32;
+    if (continuous) {
+        outer_sdf = superellipse_sdf(corner_center_to_point, vec2<f32>(corner_radius), corner_exponent);
+    } else {
+        outer_sdf = quad_sdf_impl(corner_center_to_point, corner_radius);
+    }
 
     // Approximate signed distance of the point to the inside edge of the quad's
     // border. It is negative outside this edge (within the border), and
@@ -697,7 +765,11 @@ fn fs_quad(input: QuadVarying) -> @location(0) vec4<f32> {
         inner_sdf = -(outer_sdf + reduced_border.x);
     } else {
         let ellipse_radii = max(vec2<f32>(0.0), corner_radius - reduced_border);
-        inner_sdf = quarter_ellipse_sdf(corner_center_to_point, ellipse_radii);
+        if (continuous) {
+            inner_sdf = -superellipse_sdf(corner_center_to_point, ellipse_radii, corner_exponent);
+        } else {
+            inner_sdf = quarter_ellipse_sdf(corner_center_to_point, ellipse_radii);
+        }
     }
 
     // Negative when inside the border
@@ -767,10 +839,13 @@ fn fs_quad(input: QuadVarying) -> @location(0) vec4<f32> {
                 // When corners are rounded, the dashes are laid out clockwise
                 // around the whole perimeter.
 
-                let r_tr = quad.corner_radii.top_right;
-                let r_br = quad.corner_radii.bottom_right;
-                let r_bl = quad.corner_radii.bottom_left;
-                let r_tl = quad.corner_radii.top_left;
+                // A continuous corner's dashes run along its whole extent.
+                let extents = corner_extents(quad.corner_radii, quad.corner_style,
+                                             min(half_size.x, half_size.y));
+                let r_tr = extents.top_right;
+                let r_br = extents.bottom_right;
+                let r_bl = extents.bottom_left;
+                let r_tl = extents.top_left;
 
                 let w_t = quad.border_widths.top;
                 let w_r = quad.border_widths.right;
@@ -1009,7 +1084,8 @@ struct Shadow {
     shape_corner_radii: Corners,
     // 0 = drop shadow, 1 = inset shadow.
     inset: u32,
-    pad: u32, // align to 8 bytes
+    // The style of both `corner_radii` and `shape_corner_radii`.
+    corner_style: u32,
 }
 
 struct ShadowVarying {
@@ -1038,13 +1114,25 @@ fn erf7(input: f32) -> f32 {
 
 // Raph Levien's blurred rounded rectangle approximation, whose blur s is sigma * sqrt(2):
 // https://raphlinus.github.io/graphics/2020/04/21/blurred-rounded-rects.html
-fn prepare_blurred_rounded_rect(size: vec2<f32>, corner_radii: Corners, sigma: f32) -> PreparedBlurredRoundedRect {
+fn prepare_blurred_rounded_rect(size: vec2<f32>, corner_radii: Corners, corner_style: u32, sigma: f32) -> PreparedBlurredRoundedRect {
     let s = max(sigma * sqrt(2.0), 1e-6);
     let s_inv = 1.0 / s;
     let min_edge = min(size.x, size.y);
     let r_max = 0.5 * min_edge;
-    let radii = vec4<f32>(corner_radii.top_left, corner_radii.top_right,
+    var radii = vec4<f32>(corner_radii.top_left, corner_radii.top_right,
                           corner_radii.bottom_right, corner_radii.bottom_left);
+    // The approximation already draws its corners as superellipses, circles
+    // (exponent 2) when unblurred. A continuous corner blurs from its own
+    // extent and exponent instead.
+    var shape_exponent = vec4<f32>(2.0);
+    if (corner_style == CORNER_STYLE_CONTINUOUS) {
+        let top_left = continuous_corner(radii.x, r_max);
+        let top_right = continuous_corner(radii.y, r_max);
+        let bottom_right = continuous_corner(radii.z, r_max);
+        let bottom_left = continuous_corner(radii.w, r_max);
+        radii = vec4<f32>(top_left.x, top_right.x, bottom_right.x, bottom_left.x);
+        shape_exponent = vec4<f32>(top_left.y, top_right.y, bottom_right.y, bottom_left.y);
+    }
     let r0 = min(sqrt(radii * radii + 1.15 * 1.15 * s * s), vec4<f32>(r_max));
     let r1 = min(sqrt(radii * radii + 4.0 * s * s), vec4<f32>(r_max));
 
@@ -1056,7 +1144,7 @@ fn prepare_blurred_rounded_rect(size: vec2<f32>, corner_radii: Corners, sigma: f
     var output: PreparedBlurredRoundedRect;
     output.shape = vec4<f32>(0.5 * adjusted_size, s_inv, min_edge);
     output.r1 = r1;
-    output.exponent = 2.0 * r1 / r0;
+    output.exponent = shape_exponent * r1 / r0;
     output.scale = 0.5 * vec4<f32>(erf7(peak.x), erf7(peak.y), erf7(peak.z), erf7(peak.w));
     return output;
 }
@@ -1097,7 +1185,7 @@ fn vs_shadow(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) ins
     out.color = hsla_to_rgba(shadow.color);
     out.shadow_id = instance_id;
     let blur = prepare_blurred_rounded_rect(shadow.shape_bounds.size, shadow.shape_corner_radii,
-                                            shadow.blur_radius);
+                                            shadow.corner_style, shadow.blur_radius);
     out.blur_shape = blur.shape;
     out.blur_r1 = blur.r1;
     out.blur_exponent = blur.exponent;
@@ -1111,7 +1199,8 @@ fn fs_shadow(input: ShadowVarying) -> @location(0) vec4<f32> {
 
     var alpha: f32;
     if (shadow.blur_radius == 0.0) {
-        let distance = quad_sdf(input.position.xy, shadow.shape_bounds, shadow.shape_corner_radii);
+        let distance = quad_sdf(input.position.xy, shadow.shape_bounds, shadow.shape_corner_radii,
+                                shadow.corner_style);
         alpha = saturate(0.5 - distance);
     } else {
         let center = shadow.shape_bounds.origin + shadow.shape_bounds.size / 2.0;
@@ -1124,7 +1213,8 @@ fn fs_shadow(input: ShadowVarying) -> @location(0) vec4<f32> {
         // The inset shadow is the complement of the (blurred) hole rect, clipped to the element.
         // `saturate(0.5 - d)` gives a 1-pixel antialiased edge: d <= -0.5 -> 1, d >= 0.5 -> 0.
         alpha = 1.0 - alpha;
-        let element_distance = quad_sdf(input.position.xy, shadow.bounds, shadow.corner_radii);
+        let element_distance = quad_sdf(input.position.xy, shadow.bounds, shadow.corner_radii,
+                                        shadow.corner_style);
         alpha *= saturate(0.5 - element_distance);
     }
 
@@ -1420,6 +1510,10 @@ struct PolychromeSprite {
     bounds: Bounds,
     content_mask: Bounds,
     corner_radii: Corners,
+    corner_style: u32,
+    corner_pad0: u32,
+    corner_pad1: u32,
+    corner_pad2: u32,
 }
 
 
@@ -1456,7 +1550,8 @@ fn fs_poly_sprite(input: PolySpriteVarying) -> @location(0) vec4<f32> {
     if (sprite.grayscale != 0u) {
         color = vec4<f32>(vec3<f32>(dot(color.rgb, GRAYSCALE_FACTORS)), color.a);
     }
-    let distance = quad_sdf(input.position.xy, sprite.bounds, sprite.corner_radii);
+    let distance = quad_sdf(input.position.xy, sprite.bounds, sprite.corner_radii,
+                            sprite.corner_style);
     return blend_color(color, input.opacity * saturate(0.5 - distance));
 }
 

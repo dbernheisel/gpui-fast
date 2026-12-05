@@ -43,18 +43,34 @@ struct FastRoundedClip {
   float4 horizontal;
   float4 vertical;
 };
+float2 continuous_corner(float radius, float max_extent);
+float superellipse_sdf(float2 corner_center_to_point, float2 radii, float exponent);
 float fast_rounded_clip_coverage(float2 position, constant FastRoundedClip &shape) {
   float2 extent = shape.bounds.zw - shape.bounds.xy;
   if (extent.x <= 0 || extent.y <= 0) return 0;
   float2 local = position - shape.bounds.xy;
   float distance = max(max(-local.x, -local.y), max(local.x - extent.x, local.y - extent.y));
   for (uint corner = 0; corner < 4; ++corner) {
-    float2 radius = float2(shape.horizontal[corner], shape.vertical[corner]);
+    // A continuous clip's vertical radii arrive negated (rounded_clip_scene.rs).
+    bool continuous = shape.vertical[corner] < 0;
+    float2 radius = float2(shape.horizontal[corner], abs(shape.vertical[corner]));
     if (radius.x <= 0 || radius.y <= 0) continue;
+    float exponent = 2;
+    if (continuous) {
+      float max_extent = 0.5 * min(extent.x, extent.y);
+      float2 horizontal = continuous_corner(radius.x, max_extent);
+      float2 vertical = continuous_corner(radius.y, max_extent);
+      radius = float2(horizontal.x, vertical.x);
+      exponent = 0.5 * (horizontal.y + vertical.y);
+    }
     bool right = corner == 1 || corner == 2;
     bool bottom = corner >= 2;
     float2 inward = float2(right ? extent.x - local.x : local.x, bottom ? extent.y - local.y : local.y);
     if (inward.x < radius.x && inward.y < radius.y) {
+      if (continuous) {
+        distance = max(distance, superellipse_sdf(radius - inward, radius, exponent));
+        continue;
+      }
       float2 q = (inward - radius) / radius;
       float length_q = length(q);
       float gradient = length(q / radius) / max(length_q, 0.000001f);

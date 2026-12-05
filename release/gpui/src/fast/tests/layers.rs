@@ -212,7 +212,7 @@ fn content_in_parts_draws_each_tile_as_one_scene_does() {
                         shape_bounds: sp(100., y + 150., 300., 40.),
                         shape_corner_radii: Default::default(),
                         inset: false.into(),
-                        pad: 0,
+                        corner_style: Default::default(),
                     }
                     .into(),
                 ));
@@ -301,7 +301,7 @@ fn translation_moves_every_position_a_primitive_carries() {
         shape_bounds: sp(5., 6., 7., 8.),
         shape_corner_radii: Default::default(),
         inset: false.into(),
-        pad: 0,
+        corner_style: Default::default(),
     };
     let Primitive::Shadow(moved) = translate(shadow.into()) else {
         unreachable!()
@@ -435,6 +435,8 @@ fn translation_moves_every_position_a_primitive_carries() {
         content_mask: mask,
         corner_radii: Default::default(),
         tile: atlas_tile(),
+        corner_style: Default::default(),
+        corner_pad: [0; 3],
     };
     let Primitive::PolychromeSprite(moved) = translate(poly.into()) else {
         unreachable!()
@@ -1656,7 +1658,7 @@ mod footprints {
             shape_bounds: sp(400., 100., 100., 100.),
             shape_corner_radii: Default::default(),
             inset: false.into(),
-            pad: 0,
+            corner_style: Default::default(),
         }
     }
 

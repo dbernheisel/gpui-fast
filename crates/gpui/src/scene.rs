@@ -898,6 +898,8 @@ pub struct Quad {
     pub border_color: Hsla,
     pub corner_radii: Corners<ScaledPixels>,
     pub border_widths: Edges<ScaledPixels>,
+    pub corner_style: CornerStyle,
+    pub pad: [u32; 3], // keep the record a whole number of 16-byte texels
 }
 
 impl From<Quad> for Primitive {
@@ -938,7 +940,8 @@ pub struct Shadow {
     pub shape_bounds: Bounds<ScaledPixels>,
     pub shape_corner_radii: Corners<ScaledPixels>,
     pub inset: PaddedBool32,
-    pub pad: u32, // align to 8 bytes
+    /// The style of both `corner_radii` and `shape_corner_radii`.
+    pub corner_style: CornerStyle,
 }
 
 impl From<Shadow> for Primitive {
@@ -956,6 +959,48 @@ pub enum BorderStyle {
     Solid = 0,
     /// A dashed border.
     Dashed = 1,
+}
+
+/// How a rounded corner curves between its two edges.
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[repr(C)]
+pub enum CornerStyle {
+    /// A quarter circle (or ellipse) of the corner radius, as CSS draws it.
+    #[default]
+    Circular = 0,
+    /// A continuous, curvature-matched corner (a "squircle"), as SwiftUI's
+    /// `RoundedRectangle` draws by default: the curve leaves each edge
+    /// gradually instead of at a sharp change in curvature, and its deepest
+    /// point matches the circular corner of the same radius.
+    Continuous = 1,
+}
+
+impl CornerStyle {
+    /// How far a continuous corner of `radius` reaches along each edge, as a
+    /// multiple of the radius.
+    pub const CONTINUOUS_EXTENT: f32 = 1.215;
+    /// How deep a continuous corner of `radius` cuts along the diagonal, as a
+    /// multiple of the radius (a circle's is 1 - 1/sqrt(2), 0.2929).
+    pub const CONTINUOUS_DEPTH: f32 = 0.29017;
+
+    /// A continuous corner of `radius` as a superellipse quadrant: how far it
+    /// reaches along each edge and its exponent. `max_extent` is half the
+    /// shorter side, which the corner can't pass; as the radius approaches it
+    /// the exponent falls toward 2 and the corner toward a circle, so a
+    /// capsule-sized radius stays round.
+    ///
+    /// The shaders compute the same; the constants fit Apple's continuous
+    /// corner within 0.003 * radius (a circle differs by 0.0125 * radius).
+    pub fn continuous_corner(radius: f32, max_extent: f32) -> (f32, f32) {
+        if radius <= 0. {
+            return (0., 2.);
+        }
+        let extent = (radius * Self::CONTINUOUS_EXTENT)
+            .min(max_extent)
+            .max(radius);
+        let exponent = -1. / (1. - Self::CONTINUOUS_DEPTH * radius / extent).log2();
+        (extent, exponent.max(2.))
+    }
 }
 
 /// A data type representing a 2 dimensional transformation that can be applied to an element.
@@ -1182,6 +1227,8 @@ pub struct PolychromeSprite {
     pub bounds: Bounds<ScaledPixels>,
     pub content_mask: ContentMask<ScaledPixels>,
     pub corner_radii: Corners<ScaledPixels>,
+    pub corner_style: CornerStyle,
+    pub corner_pad: [u32; 3], // keep the record a whole number of 16-byte texels
 }
 
 impl From<PolychromeSprite> for Primitive {

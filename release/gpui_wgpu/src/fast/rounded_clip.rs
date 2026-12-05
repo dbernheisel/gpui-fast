@@ -330,12 +330,26 @@ fn fast_clip_shape(position: vec2<f32>, index: u32) -> f32 {
     let local = position - bounds.xy;
     var distance = max(max(-local.x, -local.y), max(local.x - extent.x, local.y - extent.y));
     for (var corner = 0u; corner < 4u; corner++) {
-        let radius = vec2<f32>(horizontal[corner], vertical[corner]);
+        // A continuous clip's vertical radii arrive negated (rounded_clip_scene.rs).
+        let continuous = vertical[corner] < 0.0;
+        var radius = vec2<f32>(horizontal[corner], abs(vertical[corner]));
         if (radius.x <= 0.0 || radius.y <= 0.0) { continue; }
+        var exponent = 2.0;
+        if (continuous) {
+            let max_extent = 0.5 * min(extent.x, extent.y);
+            let horizontal_corner = continuous_corner(radius.x, max_extent);
+            let vertical_corner = continuous_corner(radius.y, max_extent);
+            radius = vec2<f32>(horizontal_corner.x, vertical_corner.x);
+            exponent = 0.5 * (horizontal_corner.y + vertical_corner.y);
+        }
         let right = corner == 1u || corner == 2u;
         let bottom = corner >= 2u;
         let inward = vec2<f32>(select(local.x, extent.x - local.x, right), select(local.y, extent.y - local.y, bottom));
         if (inward.x < radius.x && inward.y < radius.y) {
+            if (continuous) {
+                distance = max(distance, superellipse_sdf(radius - inward, radius, exponent));
+                continue;
+            }
             let q = (inward - radius) / radius;
             let length_q = length(q);
             let gradient = length(q / radius) / max(length_q, 0.000001);

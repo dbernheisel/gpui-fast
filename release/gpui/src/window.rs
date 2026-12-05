@@ -10,22 +10,22 @@ use crate::taffy::TaffyLayoutEngine;
 use crate::{
     Action, AnyDrag, AnyElement, AnyImageCache, AnyTooltip, AnyView, App, AppContext, Arena, Asset,
     AsyncWindowContext, AtlasTile, AvailableSpace, Background, BorderStyle, Bounds, BoxShadow,
-    Capslock, Context, Corners, CursorHideMode, CursorStyle, Decorations, DevicePixels,
-    DispatchActionListener, DispatchNodeId, DispatchTree, DisplayId, Edges, Effect, Entity,
-    EntityId, EventEmitter, FileDropEvent, FontId, Global, GlobalElementId, GlyphId, GpuSpecs,
-    Hsla, InputHandler, InputPreference, IsZero, KeyBinding, KeyContext, KeyDownEvent, KeyEvent,
-    Keystroke, KeystrokeEvent, LayoutId, LineLayoutIndex, Modifiers, ModifiersChangedEvent,
-    MonochromeSprite, MouseButton, MouseEvent, MouseMoveEvent, MouseUpEvent, PaintedPath, Path,
-    PathHash, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler,
-    PlatformWindow, Point, PolychromeSprite, Priority, PromptButton, PromptLevel, Quad, Render,
-    RenderGlyphParams, RenderImage, RenderImageParams, RenderSvgParams, Replay, ResizeEdge,
-    SMOOTH_SVG_SCALE_FACTOR, ScaledPixels, Scene, Shadow, SharedString, Size, SpriteAnimation,
-    SpriteAnimationId, StrikethroughStyle, Style, SubpixelSprite, Subscription, SystemWindowTab,
-    SystemWindowTabController, TabStopMap, Task, TextInputConfiguration, TextInputStateChange,
-    TextRenderingMode, TextStyle, TextStyleRefinement, ThermalState, TransformationMatrix,
-    Underline, UnderlineStyle, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
-    WindowControls, WindowDecorations, WindowInsets, WindowOptions, WindowParams, WindowTextSystem,
-    WindowVisibility, point, prelude::*, px, rems, size, transparent_black,
+    Capslock, Context, CornerStyle, Corners, CursorHideMode, CursorStyle, Decorations,
+    DevicePixels, DispatchActionListener, DispatchNodeId, DispatchTree, DisplayId, Edges, Effect,
+    Entity, EntityId, EventEmitter, FileDropEvent, FontId, Global, GlobalElementId, GlyphId,
+    GpuSpecs, Hsla, InputHandler, InputPreference, IsZero, KeyBinding, KeyContext, KeyDownEvent,
+    KeyEvent, Keystroke, KeystrokeEvent, LayoutId, LineLayoutIndex, Modifiers,
+    ModifiersChangedEvent, MonochromeSprite, MouseButton, MouseEvent, MouseMoveEvent, MouseUpEvent,
+    PaintedPath, Path, PathHash, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput,
+    PlatformInputHandler, PlatformWindow, Point, PolychromeSprite, Priority, PromptButton,
+    PromptLevel, Quad, Render, RenderGlyphParams, RenderImage, RenderImageParams, RenderSvgParams,
+    Replay, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR, ScaledPixels, Scene, Shadow, SharedString, Size,
+    SpriteAnimation, SpriteAnimationId, StrikethroughStyle, Style, SubpixelSprite, Subscription,
+    SystemWindowTab, SystemWindowTabController, TabStopMap, Task, TextInputConfiguration,
+    TextInputStateChange, TextRenderingMode, TextStyle, TextStyleRefinement, ThermalState,
+    TransformationMatrix, Underline, UnderlineStyle, WindowAppearance, WindowBackgroundAppearance,
+    WindowBounds, WindowControls, WindowDecorations, WindowInsets, WindowOptions, WindowParams,
+    WindowTextSystem, WindowVisibility, point, prelude::*, px, rems, size, transparent_black,
 };
 
 use crate::gestures::{GestureTuning, RecognizedTouchGesture, TouchGestureRecognizer};
@@ -1279,6 +1279,7 @@ pub struct Window {
     pub(crate) rendered_entity_stack: Vec<EntityId>,
     pub(crate) element_offset_stack: Vec<Point<Pixels>>,
     pub(crate) element_opacity: f32,
+    pub(crate) corner_style: CornerStyle,
     pub(crate) content_mask_stack: Vec<ContentMask<Pixels>>,
     pub(crate) fast_paint_scale: crate::fast::paint_scale::WindowScale,
     pub(crate) requested_autoscroll: Option<Bounds<Pixels>>,
@@ -2494,6 +2495,7 @@ impl Window {
             content_mask_stack: Vec::new(),
             fast_paint_scale: crate::fast::paint_scale::WindowScale::default(),
             element_opacity: 1.0,
+            corner_style: CornerStyle::default(),
             requested_autoscroll: None,
             last_text_input_configuration: None,
             focused_text_input: None,
@@ -4751,6 +4753,28 @@ impl Window {
         result
     }
 
+    /// Paint the quads, shadows and images painted inside `f` with corners of
+    /// `corner_style`. Elements set it from their style around their own
+    /// background, border and shadows; scope it to the painting that should
+    /// get it, as a retained view keeps the corners it was recorded with.
+    pub fn with_corner_style<R>(
+        &mut self,
+        corner_style: CornerStyle,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.invalidator.debug_assert_paint();
+        let previous = std::mem::replace(&mut self.corner_style, corner_style);
+        let result = f(self);
+        self.corner_style = previous;
+        result
+    }
+
+    /// The style of the corners quads, shadows and images painted now get. See
+    /// [`Self::with_corner_style`].
+    pub fn corner_style(&self) -> CornerStyle {
+        self.corner_style
+    }
+
     /// Perform prepaint on child elements in a "retryable" manner, so that any side effects
     /// of prepaints can be discarded before prepainting again. This is used to support autoscroll
     /// where we need to prepaint children to detect the autoscroll bounds, then adjust the
@@ -5107,7 +5131,7 @@ impl Window {
                 shape_bounds,
                 shape_corner_radii: corner_radii.scale(scale_factor),
                 inset: false.into(),
-                pad: 0,
+                corner_style: self.corner_style,
             });
         }
     }
@@ -5152,7 +5176,7 @@ impl Window {
                 shape_bounds: self.cover_bounds(hole),
                 shape_corner_radii: hole_corner_radii.scale(scale_factor),
                 inset: true.into(),
-                pad: 0,
+                corner_style: self.corner_style,
             });
         }
     }
@@ -5178,7 +5202,14 @@ impl Window {
             )
         };
 
-        let radii = &quad.corner_radii;
+        // A continuous corner lies outside the circle of its extent.
+        let max_extent = size.width.0.min(size.height.0) / 2.;
+        let radii = &match quad.corner_style {
+            CornerStyle::Circular => quad.corner_radii,
+            CornerStyle::Continuous => quad
+                .corner_radii
+                .map(|radius| ScaledPixels(CornerStyle::continuous_corner(radius.0, max_extent).0)),
+        };
         let widths = &quad.border_widths;
         let top_left = corner_inset(radii.top_left, widths.left, widths.top);
         let top_right = corner_inset(radii.top_right, widths.right, widths.top);
@@ -5223,6 +5254,8 @@ impl Window {
             corner_radii: quad.corner_radii.scale(self.scale_factor()),
             border_widths: snapped_border_widths,
             border_style: quad.border_style,
+            corner_style: self.corner_style,
+            pad: [0; 3],
         };
         self.insert_quad(quad);
     }
@@ -5542,6 +5575,8 @@ impl Window {
                 content_mask,
                 tile,
                 opacity,
+                corner_style: Default::default(),
+                corner_pad: [0; 3],
             });
         }
         Ok(())
@@ -5736,6 +5771,8 @@ impl Window {
             bounds: visible_bounds_snapped,
             content_mask,
             corner_radii,
+            corner_style: self.corner_style,
+            corner_pad: [0; 3],
             tile: sub_tile,
             opacity,
         });
