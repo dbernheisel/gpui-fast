@@ -121,6 +121,16 @@ only hold the hooks that call into it.
    method that opens a scope, an accessor for the scope being drawn, and the
    scope's `map`, `unmap`, `map_bounds`, `unmap_bounds` and `scale`; outside a
    scope, GPUI draws as it did.
+   A seventh exception is `Window::fast_native_key_code` with
+   `with_native_key_code` (in `fast::native_key_code`): the platform's code
+   for the physical key whose event is being dispatched, the XKB keycode on
+   Linux. An application that forwards keys to something keyed by the
+   physical key, such as libghostty's embedded key API, can't recover it from
+   a `Keystroke`, whose names follow the layout. The code isn't a field of
+   `Keystroke` or `KeyDownEvent`, which would break every struct literal
+   that builds one; the Linux platform states it for the length of the
+   dispatch and the application reads it there. Every other platform states
+   nothing, so its key events read `None`.
 6. **New files only inside `fast/`, or in our own crates** such as
    `crates/gpui_perf` (benchmarks, examples and the frame-measuring app) and
    `compat/` (the `gpui-pre-*` stand-ins GPUI Kit applications patch in).
@@ -376,6 +386,21 @@ No application-specific timeline policy belongs here.
   at the same scope, and scroll containers in a scope paint without scroll
   layers. Glyphs, emoji and SVGs in a scope rasterize at the quarter octave at
   or above its scale.
+
+- The native key code (`fast::native_key_code`), ours: `gpui` exports
+  `with_native_key_code(code, dispatch)` and `Window` gains
+  `fast_native_key_code()`. `gpui_linux` dispatches each key press, repeat
+  and release on Wayland and X11 inside `with_native_key_code` with its XKB
+  keycode, so the key's listeners, actions and the text it inserts through
+  the input handler read it; outside a dispatch, for text an input method
+  commits, and on macOS, Windows and the web it is `None`. `Keystroke`,
+  `KeyDownEvent` and `KeyUpEvent` are upstream's, unchanged.
+
+- Device features (`gpui_wgpu`'s `fast::dmabuf_import`): GPUI's wgpu device
+  also requests `VULKAN_EXTERNAL_MEMORY_DMA_BUF` when the adapter offers it,
+  so an application can import a DMABUF (libghostty's frames) on GPUI's
+  device with wgpu-hal's `texture_from_dmabuf_fd` and paint it through a
+  `WgpuDynamicTexture`. On adapters without it the request is upstream's.
 
 - `scheduler`'s `Clock::utc_now` and `TestClock::set_utc_now` use
   `SystemTime` (exported next to `Instant`, both from `web_time`) instead of

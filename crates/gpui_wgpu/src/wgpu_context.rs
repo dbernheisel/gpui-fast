@@ -459,6 +459,7 @@ impl WgpuContext {
                 Subpixel text antialiasing will be disabled."
             );
         }
+        required_features |= crate::fast::dmabuf_import::import_features(adapter);
 
         let color_atlas_texture_format = Self::select_color_texture_format(adapter)?;
         let base_limits = if Self::requires_texture_instance_data(adapter) {
