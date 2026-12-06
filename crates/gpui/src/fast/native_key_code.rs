@@ -33,14 +33,26 @@ thread_local! {
 ///
 /// On Linux, `code` is the XKB keycode: the physical key, whatever the layout.
 pub fn with_native_key_code<R>(code: u32, dispatch: impl FnOnce() -> R) -> R {
-    struct Restore(Option<u32>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            NATIVE_KEY_CODE.set(self.0);
-        }
-    }
     let _restore = Restore(NATIVE_KEY_CODE.replace(Some(code)));
     dispatch()
+}
+
+/// Puts the code stated before back when dropped.
+pub(crate) struct Restore(Option<u32>);
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        NATIVE_KEY_CODE.set(self.0);
+    }
+}
+
+/// States no code until the returned guard drops. `Window::replay_pending_input`
+/// holds it while it dispatches again the keystrokes of a pending multi-key
+/// binding that didn't match: they were typed earlier, inside the dispatch of
+/// the key that ended the binding or from the binding's timeout, so the code
+/// stated then isn't theirs.
+pub(crate) fn state_none() -> Restore {
+    Restore(NATIVE_KEY_CODE.replace(None))
 }
 
 impl Window {
@@ -48,8 +60,9 @@ impl Window {
     /// dispatched: the XKB keycode on Linux (Wayland and X11), stated while a
     /// key-down (a repeat too) or key-up event is dispatched, including the
     /// text the key inserts through the input handler. `None` outside one,
-    /// for text an input method commits, and on platforms that don't report
-    /// it (macOS, Windows, the web).
+    /// for text an input method commits, for the keystrokes of a pending
+    /// multi-key binding GPUI dispatches again once it fails to match, and
+    /// on platforms that don't report it (macOS, Windows, the web).
     pub fn fast_native_key_code(&self) -> Option<u32> {
         NATIVE_KEY_CODE.get()
     }
