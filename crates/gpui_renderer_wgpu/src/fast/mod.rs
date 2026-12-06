@@ -12,6 +12,8 @@ pub(crate) mod bind_groups;
 pub(crate) mod colr_v1;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod composition;
+#[cfg(all(test, target_os = "linux"))]
+mod dmabuf_import;
 pub(crate) mod dynamic_textures;
 pub(crate) mod frame;
 pub(crate) mod globals;
