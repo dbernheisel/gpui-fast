@@ -40,7 +40,7 @@ use objc2_app_kit::{
     NSWorkspaceWillSleepNotification,
 };
 use objc2_foundation::{
-    NSActivityOptions, NSArray, NSBundle, NSError, NSInteger, NSProcessInfo, NSString, NSURL,
+    NSActivityOptions, NSArray, NSBundle, NSError, NSProcessInfo, NSString, NSURL,
     NSUTF8StringEncoding,
 };
 use parking_lot::Mutex;
@@ -189,7 +189,8 @@ pub(crate) struct MacPlatformState {
     pub(crate) menu_command: Option<Box<dyn FnMut(&dyn Action)>>,
     pub(crate) validate_menu_command: Option<Box<dyn FnMut(&dyn Action) -> bool>>,
     pub(crate) will_open_menu: Option<Box<dyn FnMut()>>,
-    pub(crate) menu_actions: Vec<Box<dyn Action>>,
+    pub(crate) menu_actions: crate::fast::menu::ActionTable,
+    pub(crate) dock_actions: crate::fast::menu::ActionTable,
     open_urls: Option<Box<dyn FnMut(Vec<String>)>>,
     finish_launching: Option<Box<dyn FnOnce()>>,
     dock_menu: Option<Retained<NSMenu>>,
@@ -252,7 +253,8 @@ impl MacPlatform {
             menu_command: None,
             validate_menu_command: None,
             will_open_menu: None,
-            menu_actions: Default::default(),
+            menu_actions: crate::fast::menu::ActionTable::bar(),
+            dock_actions: crate::fast::menu::ActionTable::dock(),
             open_urls: None,
             finish_launching: None,
             dock_menu: None,
@@ -275,7 +277,7 @@ impl MacPlatform {
         &self,
         menus: &Vec<Menu>,
         delegate: *mut AnyObject,
-        actions: &mut Vec<Box<dyn Action>>,
+        actions: &mut crate::fast::menu::ActionTable,
         keymap: &Keymap,
     ) -> Retained<NSMenu> {
         unsafe {
@@ -311,7 +313,7 @@ impl MacPlatform {
         &self,
         menu_items: Vec<MenuItem>,
         delegate: *mut AnyObject,
-        actions: &mut Vec<Box<dyn Action>>,
+        actions: &mut crate::fast::menu::ActionTable,
         keymap: &Keymap,
     ) -> Retained<NSMenu> {
         unsafe {
@@ -329,7 +331,7 @@ impl MacPlatform {
         &self,
         item: &MenuItem,
         delegate: *mut AnyObject,
-        actions: &mut Vec<Box<dyn Action>>,
+        actions: &mut crate::fast::menu::ActionTable,
         keymap: &Keymap,
     ) -> Retained<NSMenuItem> {
         static DEFAULT_CONTEXT: OnceLock<Vec<KeyContext>> = OnceLock::new();
@@ -435,9 +437,10 @@ impl MacPlatform {
                     }
                     item.setEnabled(!disabled);
 
-                    let tag = actions.len() as NSInteger;
-                    item.setTag(tag);
-                    actions.push(action.boxed_clone());
+                    item.setTag(crate::fast::menu::ActionTable::push(
+                        actions,
+                        action.boxed_clone(),
+                    ));
                     item
                 }
                 MenuItem::Submenu(Menu {
@@ -1171,7 +1174,7 @@ impl Platform for MacPlatform {
         unsafe {
             let app: *mut AnyObject = msg_send![APP_CLASS, sharedApplication];
             let mut state = self.0.lock();
-            let actions = &mut state.menu_actions;
+            let actions = crate::fast::menu::ActionTable::begin(&mut state.menu_actions);
             let delegate: *mut AnyObject = msg_send![app, delegate];
             let menu = self.create_menu_bar(&menus, delegate, actions, keymap);
             drop(state);
@@ -1188,7 +1191,7 @@ impl Platform for MacPlatform {
         unsafe {
             let app: *mut AnyObject = msg_send![APP_CLASS, sharedApplication];
             let mut state = self.0.lock();
-            let actions = &mut state.menu_actions;
+            let actions = crate::fast::menu::ActionTable::begin(&mut state.dock_actions);
             let delegate: *mut AnyObject = msg_send![app, delegate];
             state.dock_menu = Some(self.create_dock_menu(menu, delegate, actions, keymap));
         }

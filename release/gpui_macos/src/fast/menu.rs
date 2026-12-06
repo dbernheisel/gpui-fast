@@ -15,6 +15,14 @@
 //! Here the lock is only ever held for one field access at a time: an unknown
 //! item is ignored (and validates as disabled) without the callback being
 //! taken at all.
+//!
+//! Upstream also kept every action a menu item was ever built with, in one
+//! list the menu bar and the Dock menu shared and indexed by tag, so an app
+//! that sets its menus often grew it for as long as it ran. [`ActionTable`]
+//! keeps each menu's actions by generation instead: setting the bar again
+//! replaces its actions, keeping the previous bar's so an item of a menu still
+//! open when it was replaced does what it showed, and an item older than that
+//! is ignored.
 
 use gpui::Action;
 use objc2::{msg_send, runtime::AnyObject};
@@ -26,15 +34,18 @@ use crate::platform::MacPlatformState;
 /// The menu fields of the platform state, so that tests can drive the entry
 /// points with a state of their own.
 pub(crate) trait MenuState {
-    fn menu_actions(&self) -> &[Box<dyn Action>];
+    /// The action of the item tagged `tag`, if it's one GPUI built.
+    fn menu_action(&self, tag: NSInteger) -> Option<&dyn Action>;
     fn menu_command(&mut self) -> &mut Option<Box<dyn FnMut(&dyn Action)>>;
     fn validate_menu_command(&mut self) -> &mut Option<Box<dyn FnMut(&dyn Action) -> bool>>;
     fn will_open_menu(&mut self) -> &mut Option<Box<dyn FnMut()>>;
 }
 
 impl MenuState for MacPlatformState {
-    fn menu_actions(&self) -> &[Box<dyn Action>] {
-        &self.menu_actions
+    fn menu_action(&self, tag: NSInteger) -> Option<&dyn Action> {
+        self.menu_actions
+            .get(tag)
+            .or_else(|| self.dock_actions.get(tag))
     }
 
     fn menu_command(&mut self) -> &mut Option<Box<dyn FnMut(&dyn Action)>> {
@@ -94,12 +105,89 @@ unsafe fn menu_action<S: MenuState>(
     } else {
         unsafe { msg_send![item, tag] }
     };
-    let index = usize::try_from(tag).ok()?;
     state
         .lock()
-        .menu_actions()
-        .get(index)
+        .menu_action(tag)
         .map(|action| action.boxed_clone())
+}
+
+/// One menu's actions (the bar's, or the Dock's) by item tag: the menu as last
+/// built and the one before it. A tag is the table's kind in bit 62, the
+/// generation in bits 32 to 61 (from 1, so AppKit's default tag 0 is never
+/// GPUI's) and the item's index below.
+pub(crate) struct ActionTable {
+    dock: bool,
+    generation: u32,
+    current: Vec<Box<dyn Action>>,
+    previous: Vec<Box<dyn Action>>,
+}
+
+const DOCK: i64 = 1 << 62;
+const GENERATIONS: u32 = 1 << 30;
+
+impl ActionTable {
+    pub(crate) fn bar() -> Self {
+        Self::new(false)
+    }
+
+    pub(crate) fn dock() -> Self {
+        Self::new(true)
+    }
+
+    fn new(dock: bool) -> Self {
+        ActionTable {
+            dock,
+            generation: 0,
+            current: Vec::new(),
+            previous: Vec::new(),
+        }
+    }
+
+    /// Starts the menu again: the actions pushed from now on are its, the last
+    /// menu's stay for items still on screen, and older ones go.
+    pub(crate) fn begin(&mut self) -> &mut Self {
+        self.previous = std::mem::take(&mut self.current);
+        self.generation = self.generation % (GENERATIONS - 1) + 1;
+        self
+    }
+
+    /// Adds an item's action, returning the item's tag.
+    pub(crate) fn push(&mut self, action: Box<dyn Action>) -> NSInteger {
+        let tag = self.tag(self.generation, self.current.len());
+        self.current.push(action);
+        tag
+    }
+
+    /// The action of the item tagged `tag`, if it's of this menu as last built
+    /// or the one before.
+    pub(crate) fn get(&self, tag: NSInteger) -> Option<&dyn Action> {
+        let tag = i64::try_from(tag).ok().filter(|tag| *tag > 0)?;
+        if (tag & DOCK != 0) != self.dock {
+            return None;
+        }
+        let generation = ((tag & !DOCK) >> 32) as u32;
+        let index = usize::try_from(tag & 0xffff_ffff).ok()?;
+        let previous = (self.generation + GENERATIONS - 3) % (GENERATIONS - 1) + 1;
+        let actions = if generation == self.generation && self.generation != 0 {
+            &self.current
+        } else if generation == previous && !self.previous.is_empty() {
+            &self.previous
+        } else {
+            return None;
+        };
+        actions.get(index).map(|action| action.as_ref())
+    }
+
+    /// How many actions the table keeps.
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.current.len() + self.previous.len()
+    }
+
+    fn tag(&self, generation: u32, index: usize) -> NSInteger {
+        let kind = if self.dock { DOCK } else { 0 };
+        (kind | (i64::from(generation) << 32) | index as i64) as NSInteger
+    }
 }
 
 /// Runs the callback in `slot` without holding the lock, then restores it
