@@ -8,6 +8,8 @@
 
 #[cfg(any(feature = "wayland", feature = "x11"))]
 pub(crate) mod composition;
+#[cfg(any(feature = "wayland", feature = "x11"))]
+pub(crate) mod native_key_code;
 #[cfg(feature = "wayland")]
 pub(crate) mod wayland_connection;
 #[cfg(feature = "wayland")]

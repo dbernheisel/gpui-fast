@@ -36,6 +36,7 @@ pub(crate) mod layout_key;
 mod line_break;
 pub(crate) mod list_measure;
 pub(crate) mod misc;
+pub(crate) mod native_key_code;
 pub(crate) mod number_shaping;
 pub(crate) mod observers;
 pub(crate) mod paint_scale;
