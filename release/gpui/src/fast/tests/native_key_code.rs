@@ -2,8 +2,9 @@
 //! See [`crate::fast::native_key_code`].
 
 use crate::{
-    Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, KeyUpEvent,
-    Keystroke, Render, Styled as _, TestAppContext, Window, div, with_native_key_code,
+    self as gpui, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyBinding,
+    KeyDownEvent, KeyUpEvent, Keystroke, Render, Styled as _, TestAppContext, Window, div,
+    with_native_key_code,
 };
 use std::{cell::RefCell, rc::Rc};
 
@@ -86,6 +87,40 @@ fn key_events_keep_the_code_they_were_dispatched_with(cx: &mut TestAppContext) {
             Seen::Down("q".into(), Some(38)),
             Seen::Up("q".into(), Some(38)),
             Seen::Down("a".into(), None),
+        ]
+    );
+}
+
+actions!(native_key_code_test, [GoTwice]);
+
+/// A keystroke held for a multi-key binding and dispatched again once the
+/// next key doesn't complete it was pressed earlier, so it reads no code
+/// rather than the code of the key that ended the binding.
+#[crate::test]
+fn replayed_keystrokes_of_a_pending_binding_read_no_code(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.bind_keys([KeyBinding::new("g g", GoTwice, None)]));
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let (view, cx) = cx.add_window_view({
+        let seen = seen.clone();
+        |_, cx| Keys {
+            focus: cx.focus_handle(),
+            seen,
+        }
+    });
+    cx.update(|window, cx| {
+        let focus = view.read(cx).focus.clone();
+        focus.focus(window, cx)
+    });
+
+    with_native_key_code(42, || cx.simulate_event(press("g")));
+    assert_eq!(*seen.borrow(), [], "held for the binding");
+    with_native_key_code(53, || cx.simulate_event(press("x")));
+
+    assert_eq!(
+        *seen.borrow(),
+        [
+            Seen::Down("g".into(), None),
+            Seen::Down("x".into(), Some(53))
         ]
     );
 }

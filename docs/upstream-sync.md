@@ -331,7 +331,9 @@ No application-specific timeline policy belongs here.
   and release on Wayland and X11 inside `with_native_key_code` with its XKB
   keycode, so the key's listeners, actions and the text it inserts through
   the input handler read it; outside a dispatch, for text an input method
-  commits, and on macOS, Windows and the web it is `None`. `Keystroke`,
+  commits, for the keystrokes of a pending multi-key binding that
+  `Window::replay_pending_input` dispatches again (a one-line hook), and on
+  macOS, Windows and the web it is `None`. `Keystroke`,
   `KeyDownEvent` and `KeyUpEvent` are upstream's, unchanged.
 
 - Device features (`gpui_wgpu`'s `fast::dmabuf_import`): GPUI's wgpu device
