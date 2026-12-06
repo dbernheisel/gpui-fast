@@ -5,7 +5,7 @@
 //! on its own thread under a timeout, so a deadlock fails the test instead of
 //! hanging the run.
 
-use super::{MenuState, handle_menu_item, menu_will_open, validate_menu_item};
+use super::{ActionTable, MenuState, handle_menu_item, menu_will_open, validate_menu_item};
 use gpui::Action;
 use objc2::{
     ClassType, class, msg_send,
@@ -36,8 +36,9 @@ struct TestState {
 }
 
 impl MenuState for TestState {
-    fn menu_actions(&self) -> &[Box<dyn Action>] {
-        &self.menu_actions
+    fn menu_action(&self, tag: NSInteger) -> Option<&dyn Action> {
+        let index = usize::try_from(tag).ok()?;
+        self.menu_actions.get(index).map(|action| action.as_ref())
     }
 
     fn menu_command(&mut self) -> &mut Option<Box<dyn FnMut(&dyn Action)>> {
@@ -469,4 +470,73 @@ fn appkit_menu_update_validates_through_the_app_delegate() {
             assert!(state.validate_menu_command.is_some());
         }
     });
+}
+
+#[test]
+fn setting_the_bar_again_replaces_its_actions_and_keeps_the_last_bars() {
+    let mut bar = ActionTable::bar();
+    let mut tags = Vec::new();
+    for _ in 0..1000 {
+        bar.begin();
+        tags.push([
+            bar.push(First.boxed_clone()),
+            bar.push(Second.boxed_clone()),
+        ]);
+    }
+    // Two bars' actions, however often it was set.
+    assert_eq!(bar.len(), 4);
+    let [first, second] = tags[999];
+    assert_eq!(
+        bar.get(first).map(|a| a.name()),
+        Some("fast_menu_tests::First")
+    );
+    assert_eq!(
+        bar.get(second).map(|a| a.name()),
+        Some("fast_menu_tests::Second")
+    );
+    // An item of the bar before, still open when it was replaced, does what it showed.
+    assert_eq!(
+        bar.get(tags[998][1]).map(|a| a.name()),
+        Some("fast_menu_tests::Second")
+    );
+    // Older items, AppKit's own (tag 0) and others' tags do nothing.
+    for tag in [
+        tags[997][0],
+        tags[0][0],
+        0,
+        1,
+        -1,
+        NSInteger::MAX,
+        NSInteger::MIN,
+    ] {
+        assert!(bar.get(tag).is_none(), "tag {tag}");
+    }
+}
+
+#[test]
+fn the_dock_menus_actions_are_its_own() {
+    let (mut bar, mut dock) = (ActionTable::bar(), ActionTable::dock());
+    bar.begin();
+    dock.begin();
+    let in_bar = bar.push(First.boxed_clone());
+    let in_dock = dock.push(Second.boxed_clone());
+    assert_ne!(in_bar, in_dock);
+    assert!(bar.get(in_dock).is_none() && dock.get(in_bar).is_none());
+    // Setting the bar again leaves the Dock's items working.
+    bar.begin();
+    bar.begin();
+    assert_eq!(
+        dock.get(in_dock).map(|a| a.name()),
+        Some("fast_menu_tests::Second")
+    );
+}
+
+#[test]
+fn generations_wrap_without_reaching_zero() {
+    let mut bar = ActionTable::bar();
+    bar.generation = (1 << 30) - 1;
+    bar.begin();
+    assert_eq!(bar.generation, 1);
+    let tag = bar.push(First.boxed_clone());
+    assert!(tag > 0 && bar.get(tag).is_some());
 }
